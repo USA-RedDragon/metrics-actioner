@@ -207,8 +207,8 @@ func TestShutdownWaitsForRunningActions(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- r.Shutdown(context.Background()) }()
 	select {
-	case <-done:
-		t.Fatal("Shutdown returned while an action was still running")
+	case err := <-done:
+		t.Fatalf("Shutdown returned while an action was still running: %v", err)
 	case <-time.After(100 * time.Millisecond):
 	}
 	close(slow.release)
