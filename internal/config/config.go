@@ -3,6 +3,7 @@ package config
 import (
 	"fmt"
 	"net/netip"
+	"net/url"
 	"strings"
 )
 
@@ -45,6 +46,7 @@ type HTTP struct {
 const (
 	ActionRolloutRestartDeployment = "rollout-restart-deployment"
 	ActionSSH                      = "ssh"
+	ActionTalaria                  = "talaria"
 )
 
 // Labels are label names and values that must all match.
@@ -57,14 +59,15 @@ type Options map[string]string
 type Action struct {
 	MatchCommonLabels Labels  `name:"match_common_labels" description:"Labels that must all match the webhook's common labels"`
 	MatchGroupLabels  Labels  `name:"match_group_labels" description:"Labels that must all match the webhook's group labels"`
-	Action            string  `name:"action" description:"Action to run: rollout-restart-deployment (kubectl rollout restart) or ssh (run a command over SSH)"`
-	Options           Options `name:"options" description:"Options for the action, all strings. rollout-restart-deployment: deployment (required), namespace (defaults to the alert's namespace common label). ssh: command, host, user, key (path to a private key file), all required; port (default 22); hostKeys (known_hosts lines for the host, or ignore to skip host key checks)"`
+	SendResolved      bool    `name:"send_resolved" description:"Also run this action for resolved webhooks (default false)"`
+	Action            string  `name:"action" description:"Action to run: rollout-restart-deployment (kubectl rollout restart), ssh (run a command over SSH), or talaria (forward the webhook to Talaria Hub)"`
+	Options           Options `name:"options" description:"String options for the action. rollout-restart-deployment: deployment (required), namespace (defaults to the alert's namespace common label). ssh: command, host, user, key (private key file), all required; port (default 22); hostKeys (known_hosts lines, or ignore). talaria: url (hub ingress URL) and tokenPath (projected token file), both optional"`
 }
 
 // Config is the main configuration for the application
 type Config struct {
 	HTTP    HTTP     `name:"http"`
-	Actions []Action `name:"actions" description:"Rules that run an action when a firing AlertManager webhook matches them. Only settable in the config file."`
+	Actions []Action `name:"actions" description:"Rules that run an action when an AlertManager webhook matches them. Only settable in the config file."`
 }
 
 // Validate checks the configuration and folds the deprecated tracing keys
@@ -90,9 +93,26 @@ func (c *Config) Validate() error {
 	for i, a := range c.Actions {
 		switch a.Action {
 		case ActionRolloutRestartDeployment, ActionSSH:
+		case ActionTalaria:
+			if err := validateTalariaOptions(a.Options); err != nil {
+				return fmt.Errorf("actions[%d].options.%w", i, err)
+			}
 		default:
 			return fmt.Errorf("actions[%d].action: unknown action %q", i, a.Action)
 		}
+	}
+	return nil
+}
+
+func validateTalariaOptions(options Options) error {
+	if endpoint, ok := options["url"]; ok {
+		u, err := url.Parse(endpoint)
+		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
+			return fmt.Errorf("url: must be an absolute HTTP(S) URL without credentials or a fragment")
+		}
+	}
+	if tokenPath, ok := options["tokenPath"]; ok && strings.TrimSpace(tokenPath) == "" {
+		return fmt.Errorf("tokenPath: must name a token file")
 	}
 	return nil
 }

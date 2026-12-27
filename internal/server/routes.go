@@ -1,6 +1,9 @@
 package server
 
 import (
+	"encoding/json"
+	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 
@@ -9,7 +12,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-const errorKey = "error"
+const (
+	errorKey        = "error"
+	maxWebhookBytes = 8 << 20
+)
 
 func applyRoutes(r *gin.Engine) {
 	r.GET("/health", func(c *gin.Context) {
@@ -25,25 +31,35 @@ func v1(group *gin.RouterGroup) {
 }
 
 func v1ReceiveWebhook(c *gin.Context) {
-	var json models.Webhook
 	receiver, ok := c.MustGet("AlertManagerReceiver").(*alertmanager.Receiver)
 	if !ok {
 		slog.Error("Failed to get AlertManager receiver from context")
 		c.JSON(http.StatusInternalServerError, gin.H{errorKey: "internal server error"})
 		return
 	}
-	if err := c.ShouldBindJSON(&json); err != nil {
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxWebhookBytes))
+	if err != nil {
+		status := http.StatusBadRequest
+		if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
+			status = http.StatusRequestEntityTooLarge
+		}
+		c.JSON(status, gin.H{errorKey: err.Error()})
+		return
+	}
+	var webhook models.Webhook
+	if err := json.Unmarshal(body, &webhook); err != nil {
 		slog.Error("Failed to bind AlertManager webhook JSON", "error", err.Error())
 		c.JSON(http.StatusBadRequest, gin.H{errorKey: err.Error()})
 		return
 	}
-	switch models.AlertStatus(json.Status) {
+	switch models.AlertStatus(webhook.Status) {
 	case models.AlertStatusFiring, models.AlertStatusResolved:
 	default:
-		slog.Error("Invalid AlertManager webhook status", "status", json.Status)
+		slog.Error("Invalid AlertManager webhook status", "status", webhook.Status)
 		c.JSON(http.StatusBadRequest, gin.H{errorKey: "status must be firing or resolved"})
 		return
 	}
-	receiver.Dispatch(&json)
+	webhook.RawBody = body
+	receiver.Dispatch(&webhook)
 	c.JSON(http.StatusOK, gin.H{"status": "accepted"})
 }

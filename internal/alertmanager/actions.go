@@ -24,5 +24,6 @@ func findActions() map[string]ActionIface {
 	foundActions := make(map[string]ActionIface)
 	foundActions[config.ActionRolloutRestartDeployment] = &actions.RolloutRestartDeployment{}
 	foundActions[config.ActionSSH] = &actions.SSH{}
+	foundActions[config.ActionTalaria] = &actions.Talaria{}
 	return foundActions
 }

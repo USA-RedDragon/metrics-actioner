@@ -50,6 +50,7 @@ type hTTPShadow struct {
 type actionShadow struct {
 	MatchCommonLabels *map[string]string `json:"match_common_labels" toml:"match_common_labels" yaml:"match_common_labels"`
 	MatchGroupLabels  *map[string]string `json:"match_group_labels"  toml:"match_group_labels"  yaml:"match_group_labels"`
+	SendResolved      *bool              `json:"send_resolved"       toml:"send_resolved"       yaml:"send_resolved"`
 	Action            *string            `json:"action"              toml:"action"              yaml:"action"`
 	Options           *map[string]string `json:"options"             toml:"options"             yaml:"options"`
 }
@@ -174,6 +175,10 @@ func (s *configShadow) applyTo(cfg *Config, _ string, set configulator.SetOrigin
 			if esh.MatchGroupLabels != nil {
 				e.MatchGroupLabels = *esh.MatchGroupLabels
 				set(idx+".match_group_labels", configulator.LayerFile, file)
+			}
+			if esh.SendResolved != nil {
+				e.SendResolved = *esh.SendResolved
+				set(idx+".send_resolved", configulator.LayerFile, file)
 			}
 			if esh.Action != nil {
 				e.Action = *esh.Action
@@ -984,6 +989,19 @@ func (s *actionShadow) decodeJSON(dec *jsontext.Decoder, path string) error {
 					return err
 				}
 				s.MatchGroupLabels = &out
+			}
+		case "send_resolved":
+			v, err := dec.ReadToken()
+			if err != nil {
+				return err
+			}
+			switch v.Kind() {
+			case jsontext.KindNull:
+			case jsontext.KindTrue, jsontext.KindFalse:
+				b := v.Bool()
+				s.SendResolved = &b
+			default:
+				return configJSONError(path+".send_resolved", v, fmt.Errorf("expected a bool, got %v", v.Kind()))
 			}
 		case "action":
 			v, err := dec.ReadToken()

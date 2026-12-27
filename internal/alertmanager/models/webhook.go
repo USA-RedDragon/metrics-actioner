@@ -26,6 +26,7 @@ type Alert struct {
 
 // The Alertmanager will send HTTP POST requests in the following JSON format to the configured endpoint:
 type Webhook struct {
+	RawBody           []byte      `json:"-"`
 	Version           string      `json:"version"`
 	GroupKey          string      `json:"groupKey"`
 	TruncatedAlerts   int         `json:"truncatedAlerts"`

@@ -25,6 +25,11 @@ const (
 // return within the grace period.
 var ErrActionsDidNotStop = errors.New("actions did not stop after cancellation")
 
+type groupStatus struct {
+	groupKey string
+	status   string
+}
+
 // Receiver matches AlertManager webhooks against the configured rules and
 // runs the matching actions in the background.
 type Receiver struct {
@@ -39,7 +44,7 @@ type Receiver struct {
 
 	mu       sync.Mutex
 	closed   bool
-	inFlight map[string]struct{}
+	inFlight map[groupStatus]struct{}
 
 	runs     *prometheus.CounterVec
 	failures *prometheus.CounterVec
@@ -55,7 +60,7 @@ func NewReceiver(rules *[]config.Action, reg prometheus.Registerer) (*Receiver, 
 		logger:            slog.Default(),
 		ctx:               ctx,
 		cancel:            cancel,
-		inFlight:          make(map[string]struct{}),
+		inFlight:          make(map[groupStatus]struct{}),
 		runs: prometheus.NewCounterVec(prometheus.CounterOpts{
 			Name: "metrics_actioner_action_runs_total",
 			Help: "Actions started, by action.",
@@ -92,13 +97,16 @@ func matchLabels(webhookLabels models.Labels, ruleLabels config.Labels) bool {
 	return true
 }
 
-// matchingRules returns the indexes of the rules a firing webhook matches.
 func (r *Receiver) matchingRules(webhook *models.Webhook) []int {
-	if webhook.Status != string(models.AlertStatusFiring) {
+	status := models.AlertStatus(webhook.Status)
+	if status != models.AlertStatusFiring && status != models.AlertStatusResolved {
 		return nil
 	}
 	var matched []int
 	for i, rule := range *r.config {
+		if status == models.AlertStatusResolved && !rule.SendResolved {
+			continue
+		}
 		if !matchLabels(webhook.CommonLabels, rule.MatchCommonLabels) {
 			continue
 		}
@@ -113,10 +121,10 @@ func (r *Receiver) matchingRules(webhook *models.Webhook) []int {
 // Dispatch starts the actions of every rule the webhook matches in the
 // background and returns without waiting for them. It returns false when
 // nothing was started: no rule matched, the receiver is shutting down, or
-// the actions for the same alert group are still running.
+// the actions for the same alert group and status are still running.
 func (r *Receiver) Dispatch(webhook *models.Webhook) bool {
-	key := webhook.GroupKey
-	r.logger.Info("Received AlertManager webhook", "group_key", key, "status", webhook.Status, "alerts", len(webhook.Alerts))
+	key := groupStatus{groupKey: webhook.GroupKey, status: webhook.Status}
+	r.logger.Info("Received AlertManager webhook", "group_key", key.groupKey, "status", key.status, "alerts", len(webhook.Alerts))
 
 	rules := r.matchingRules(webhook)
 	if len(rules) == 0 {
@@ -126,13 +134,13 @@ func (r *Receiver) Dispatch(webhook *models.Webhook) bool {
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
-		r.logger.Warn("Shutting down, not running actions", "group_key", key)
+		r.logger.Warn("Shutting down, not running actions", "group_key", key.groupKey)
 		return false
 	}
-	if key != "" {
+	if key.groupKey != "" {
 		if _, busy := r.inFlight[key]; busy {
 			r.mu.Unlock()
-			r.logger.Info("Actions for this alert group are still running, skipping", "group_key", key)
+			r.logger.Info("Actions for this alert group are still running, skipping", "group_key", key.groupKey, "status", key.status)
 			return false
 		}
 		r.inFlight[key] = struct{}{}
@@ -143,7 +151,7 @@ func (r *Receiver) Dispatch(webhook *models.Webhook) bool {
 	go func() {
 		defer r.wg.Done()
 		defer func() {
-			if key != "" {
+			if key.groupKey != "" {
 				r.mu.Lock()
 				delete(r.inFlight, key)
 				r.mu.Unlock()
